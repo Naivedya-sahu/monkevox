@@ -26,7 +26,7 @@ out*.wav
 Thumbs.db
 
 # Archived predecessors (kept locally for history, NOT tracked in git)
-archive/
+#archive/
 
 # Keep example profile (profiles/monke/) committed. If your own voice clips
 # are private, uncomment the next line and keep them out of git:
