@@ -1,0 +1,33 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+
+# Virtual environments — NEVER commit a venv (it's huge and not portable)
+.venv/
+venv/
+env/
+
+# Generated audio (scratch test outputs — samples/ is intentionally kept)
+/out/
+out*.wav
+*.tmp.wav
+*.vbtmp.wav
+
+# Local-only overrides
+*.local.*
+.env
+
+# OS cruft
+.DS_Store
+Thumbs.db
+
+# Archived predecessors (kept locally for history, NOT tracked in git)
+archive/
+
+# Keep example profile (profiles/monke/) committed. If your own voice clips
+# are private, uncomment the next line and keep them out of git:
+# /profiles/*/
