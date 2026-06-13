@@ -1,6 +1,7 @@
 # YouTube -> voice-sample tool (scripts/make_sample_from_youtube.py).
-# Also needs the ffmpeg system binary on PATH (not a pip package).
+# Needs the ffmpeg system binary on PATH (not a pip package).
 yt-dlp
 
-# Optional — only for `--transcript whisper` (local transcription):
-# faster-whisper
+# Default transcript path: high-quality local ASR (Whisper large-v3).
+# Skip only if you always pass --transcript subs (rougher YouTube captions).
+faster-whisper

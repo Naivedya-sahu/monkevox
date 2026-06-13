@@ -122,9 +122,11 @@ A profile is `profiles/<name>/reference.wav` (3–15 s, clean, mono) + a matchin
   python scripts\make_sample_from_youtube.py "https://youtu.be/ID" --name dave --start 0:30 --end 0:42
   ```
 
-  Downloads just that window, converts to clean mono WAV, and pulls the
-  transcript from YouTube captions (`--transcript whisper` to transcribe locally
-  instead). Always skim `reference.txt` afterward.
+  Downloads just that window, converts to clean mono WAV, and transcribes it with
+  **faster-whisper (large-v3, GPU-auto)** — accurate and matched to the audio,
+  which is what cloning needs. Lighter model via `--whisper-model distil-large-v3`
+  (or `small`); zero-dependency captions via `--transcript subs`. Always skim
+  `reference.txt` afterward.
 - **Manually** — drop your own `reference.wav` + `reference.txt` into
   `profiles/<name>/`.
 
