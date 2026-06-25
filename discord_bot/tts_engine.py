@@ -126,11 +126,13 @@ class Qwen3TTSEngine(TTSEngine):
         import torch
         from qwen_tts import Qwen3TTSModel
 
-        logger.info("Loading Qwen3-TTS model %s on %s …", self.model_id, self.device)
+        dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
+        logger.info("Loading Qwen3-TTS model %s on %s (%s) …",
+                    self.model_id, self.device, dtype)
         self._model = Qwen3TTSModel.from_pretrained(
             self.model_id,
             device_map=self.device,
-            dtype=torch.bfloat16,
+            dtype=dtype,
         )
         logger.info("Qwen3-TTS model loaded.")
         return self._model

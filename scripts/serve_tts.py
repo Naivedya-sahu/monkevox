@@ -64,10 +64,10 @@ def _get_model():
         model_id = os.getenv("QWEN3_TTS_MODEL",
                              "Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice")
         device = os.getenv("QWEN3_TTS_DEVICE", "cuda:0")
-        logger.info("Loading %s on %s …", model_id, device)
+        dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
+        logger.info("Loading %s on %s (%s) …", model_id, device, dtype)
         _model = Qwen3TTSModel.from_pretrained(
-            model_id, device_map=device,
-            dtype=torch.bfloat16)
+            model_id, device_map=device, dtype=dtype)
         logger.info("Model loaded.")
         return _model
 

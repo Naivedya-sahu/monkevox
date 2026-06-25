@@ -220,9 +220,12 @@ def _synth_qwen3(text: str, cfg: Dict[str, Any]) -> bytes:
         encoding="utf-8").strip()
 
     if _qwen3_model is None:
-        logger.info("monkevox: loading Qwen3-TTS %s on %s …", model_id, device)
+        # bf16 needs Ampere+; fall back to fp16 for Turing (1650/2060)
+        dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
+        logger.info("monkevox: loading Qwen3-TTS %s on %s (%s) …",
+                    model_id, device, dtype)
         _qwen3_model = Qwen3TTSModel.from_pretrained(
-            model_id, device_map=device, dtype=torch.bfloat16)
+            model_id, device_map=device, dtype=dtype)
         logger.info("monkevox: Qwen3-TTS loaded.")
 
     wavs, sr = _qwen3_model.generate_voice_clone(
