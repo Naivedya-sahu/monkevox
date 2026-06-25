@@ -1,7 +1,8 @@
-"""TTS engine abstraction with Voicebox and Qwen3-TTS backends.
+"""TTS engine abstraction with Voicebox, LM Studio, and Qwen3-TTS backends.
 
 Picks the backend based on config / env:
   MONKEVOX_TTS_BACKEND=voicebox   -> local Voicebox desktop app (REST API)
+  MONKEVOX_TTS_BACKEND=lmstudio   -> LM Studio's OpenAI-compatible TTS API
   MONKEVOX_TTS_BACKEND=qwen3      -> local Qwen3-TTS on GPU (default)
 """
 
@@ -10,9 +11,10 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
-import tempfile
 from abc import ABC, abstractmethod
 from pathlib import Path
+
+import aiohttp
 
 logger = logging.getLogger(__name__)
 
@@ -42,6 +44,55 @@ class VoiceboxEngine(TTSEngine):
 
     async def close(self) -> None:
         await self._client.close()
+
+
+# ── LM Studio backend ───────────────────────────────────────────────────────
+
+class LMStudioEngine(TTSEngine):
+    """Uses LM Studio's OpenAI-compatible /v1/audio/speech endpoint."""
+
+    def __init__(
+        self,
+        url: str | None = None,
+        model: str | None = None,
+        voice: str | None = None,
+    ) -> None:
+        self.url = (url or os.getenv("LMSTUDIO_URL") or "http://127.0.0.1:1234").rstrip("/")
+        self.model = model or os.getenv("LMSTUDIO_TTS_MODEL") or "qwen3-tts"
+        self.voice = voice or os.getenv("LMSTUDIO_TTS_VOICE") or ""
+        self._session: aiohttp.ClientSession | None = None
+
+    async def _get_session(self) -> aiohttp.ClientSession:
+        if self._session is None or self._session.closed:
+            self._session = aiohttp.ClientSession()
+        return self._session
+
+    async def synthesize(self, text: str, output_path: Path) -> Path:
+        from .voicebox_client import _fix_pronunciation
+
+        spoken = _fix_pronunciation(text.strip())
+        if not spoken:
+            raise ValueError("empty text")
+
+        payload: dict = {"model": self.model, "input": spoken}
+        if self.voice:
+            payload["voice"] = self.voice
+
+        session = await self._get_session()
+        async with session.post(
+            f"{self.url}/v1/audio/speech",
+            json=payload,
+            timeout=aiohttp.ClientTimeout(total=120),
+        ) as r:
+            audio = await r.read()
+
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        output_path.write_bytes(audio)
+        return output_path
+
+    async def close(self) -> None:
+        if self._session and not self._session.closed:
+            await self._session.close()
 
 
 # ── Qwen3-TTS backend ───────────────────────────────────────────────────────
@@ -85,7 +136,6 @@ class Qwen3TTSEngine(TTSEngine):
         return self._model
 
     async def synthesize(self, text: str, output_path: Path) -> Path:
-        import re
         from .voicebox_client import _fix_pronunciation
 
         spoken = _fix_pronunciation(text.strip())
@@ -117,6 +167,10 @@ def create_engine(backend: str | None = None, **kwargs) -> TTSEngine:
     backend = (backend or os.getenv("MONKEVOX_TTS_BACKEND") or "qwen3").lower()
     if backend == "voicebox":
         return VoiceboxEngine()
+    if backend == "lmstudio":
+        return LMStudioEngine(**kwargs)
     if backend == "qwen3":
         return Qwen3TTSEngine(**kwargs)
-    raise ValueError(f"Unknown TTS backend: {backend!r} (use 'voicebox' or 'qwen3')")
+    raise ValueError(
+        f"Unknown TTS backend: {backend!r} (use 'voicebox', 'lmstudio', or 'qwen3')"
+    )

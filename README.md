@@ -1,72 +1,78 @@
-# 🐵 monke-voice
+# 🐵 monkevox
 
 Give **[Hermes Agent Desktop](https://github.com/NousResearch/hermes-agent)** and
-**Discord** a cloned **"Monke"** voice — local-first, no cloud, no API key, no
+**Discord** a cloned **"monkey101"** voice — local-first, no cloud, no API key, no
 subscription.
 
-Two paths to the same cloned monkey101 voice:
+Three local TTS backends, one cloned voice:
 
-1. **Hermes TTS plugin** — routes every Hermes reply to the local
-   **[Voicebox app](https://voicebox.sh)** (great for Pi 5 / low-VRAM setups).
-2. **Discord TTS bot** — joins a voice channel and speaks with the monkey101
-   personality, powered by **[Qwen3-TTS](https://huggingface.co/collections/Qwen/qwen3-tts)**
-   running locally on your GPU (3050 / 5060), or by Voicebox as a fallback.
+| Backend | What runs | Best for |
+|---|---|---|
+| **Voicebox** (default) | Voicebox desktop app REST API | Pi 5, low-VRAM, zero deps |
+| **LM Studio** | LM Studio's OpenAI-compatible TTS | Load any TTS model (Qwen3-TTS, etc.) in LM Studio |
+| **Qwen3-TTS** | Direct GPU inference via `qwen-tts` | RTX 3050 (0.6B) / RTX 5060 (1.7B) |
+
+Two delivery paths:
+
+1. **Hermes TTS plugin** (`hermes-plugin/monkevox/`) — installable via the Hermes
+   plugin system. Every Hermes reply is spoken in the monkey101 voice.
+2. **Discord TTS bot** (`discord_bot/`) — joins voice channels and speaks with the
+   monkey101 personality.
 
 ---
 
 ## How it works
 
-### Hermes TTS plugin (Pi 5 / low-VRAM)
+### Hermes plugin
 
 ```mermaid
 flowchart LR
-    A[Hermes reply text] -->|tts.provider: voicebox| B[voicebox plugin<br/>synthesize]
-    B -->|POST /generate| C[Voicebox app<br/>127.0.0.1:17493]
-    C -->|luxtts + &quot;Monke&quot; profile| D[WAV bytes]
-    D --> B
-    B --> E[Hermes plays the reply]
+    A[Hermes reply text] -->|tts.provider: monkevox| B[monkevox plugin]
+    B --> C{backend}
+    C -->|voicebox| D[Voicebox app<br/>127.0.0.1:17493]
+    C -->|lmstudio| E[LM Studio<br/>127.0.0.1:1234]
+    C -->|qwen3| F[Qwen3-TTS<br/>local GPU]
+    D --> G[WAV]
+    E --> G
+    F --> G
+    G --> H[Hermes plays the reply]
 ```
 
-The plugin is **stdlib-only** and runs **in Hermes' own process** — no per-reply
-subprocess. As a user plugin it also **survives Hermes updates** (unlike editing
-Hermes' core, which gets clobbered).
+The plugin runs **in Hermes' own process** and **survives Hermes updates**.
 
-### Discord TTS bot (GPU machine)
+### Discord bot
 
 ```mermaid
 flowchart LR
-    A[Discord message<br/>!monke say ...] --> B[monkey101 bot]
-    B -->|personality pass| C{TTS backend}
-    C -->|qwen3| D[Qwen3-TTS<br/>local GPU]
-    C -->|voicebox| E[Voicebox app<br/>127.0.0.1:17493]
-    D --> F[WAV]
-    E --> F
-    F --> G[Discord voice channel<br/>FFmpeg playback]
+    A[Discord<br/>!monke say ...] --> B[monkey101 bot]
+    B -->|personality pass| C{backend}
+    C -->|voicebox| D[Voicebox app]
+    C -->|lmstudio| E[LM Studio]
+    C -->|qwen3| F[Qwen3-TTS GPU]
+    D --> G[WAV]
+    E --> G
+    F --> G
+    G --> H[Discord voice channel]
 ```
 
-The bot voice-clones from the same `profiles/monke/reference.wav` used by
-Voicebox, so both paths produce the same monkey101 voice.
+Both paths voice-clone from the same `profiles/monke/reference.wav`.
 
 ---
 
 ## Requirements
 
-### Hermes plugin
-- **[Voicebox desktop app](https://voicebox.sh)** with a cloned **"Monke"**
-  profile, and it **must be running** (it serves the REST API on
-  `127.0.0.1:17493`).
-- **[Hermes Agent Desktop](https://github.com/NousResearch/hermes-agent)**.
-- No Python packages, no GPU, no model downloads on the Hermes side.
+### Hermes plugin (Pi 5 / any machine)
+- **[Hermes Agent Desktop](https://github.com/NousResearch/hermes-agent)**
+- At least one backend running:
+  - **Voicebox** — [Voicebox app](https://voicebox.sh) with a "Monke" profile
+  - **LM Studio** — [LM Studio](https://lmstudio.ai) with a TTS model loaded
+  - **Qwen3-TTS** — NVIDIA GPU + `pip install qwen-tts torch soundfile`
 
 ### Discord bot
-- **Python 3.10+**
-- **ffmpeg** on PATH (for Discord voice playback)
-- **NVIDIA GPU** with CUDA — RTX 3050 (8 GB) runs the 0.6B model;
-  RTX 5060 (16 GB) runs the 1.7B model for better quality.
-- A **Discord bot token** (create one at the
-  [Discord Developer Portal](https://discord.com/developers/applications)).
-- Or: skip the GPU and use the **Voicebox backend** instead
-  (`MONKEVOX_TTS_BACKEND=voicebox`).
+- **Python 3.10+**, **ffmpeg** on PATH
+- **Discord bot token** from the
+  [Developer Portal](https://discord.com/developers/applications)
+- Same backend choices as above
 
 ---
 
@@ -74,57 +80,62 @@ Voicebox, so both paths produce the same monkey101 voice.
 
 ### Hermes plugin
 
+**Windows (PowerShell):**
 ```powershell
-# from the repo root — copies the plugin + prints the config block
 powershell -ExecutionPolicy Bypass -File scripts\install_hermes_plugin.ps1
 ```
 
-That copies `hermes-plugin/voicebox/` to `%LOCALAPPDATA%\hermes\plugins\voicebox\`.
-Then add to `%LOCALAPPDATA%\hermes\config.yaml`:
+**Linux / macOS / Pi:**
+```bash
+bash scripts/install_hermes_plugin.sh
+```
+
+Then add to your Hermes `config.yaml`:
 
 ```yaml
 tts:
-  provider: voicebox
-  voicebox:
-    output_format: wav      # Voicebox returns WAV
-    engine: luxtts          # the Monke profile's cloned engine
+  provider: monkevox
+  monkevox:
+    backend: voicebox          # voicebox | lmstudio | qwen3
+    output_format: wav
+    # ── voicebox (default — great for Pi 5) ──
+    voicebox_url: http://127.0.0.1:17493
+    profile: Monke
+    engine: luxtts
+    # ── lmstudio (load Qwen3-TTS or any TTS in LM Studio) ──
+    # lmstudio_url: http://127.0.0.1:1234
+    # lmstudio_model: qwen3-tts
+    # ── qwen3 (direct GPU — 3050/5060) ──
+    # qwen3_model: Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice
+    # qwen3_device: cuda:0
 plugins:
   enabled:
-    - voicebox              # plugins are opt-in
+    - monkevox
 voice:
-  auto_tts: true            # speak every reply in voice-conversation mode
+  auto_tts: true
 ```
 
-> **Precedence gotcha:** there must be **no** `tts.providers.voicebox`
-> (`type: command`) entry — a command provider shadows the plugin. Order is:
-> built-in > command > plugin.
+> **Precedence gotcha:** there must be **no** `tts.providers.monkevox`
+> (`type: command`) entry — a command provider shadows the plugin.
 
-Finally: **open the Voicebox app**, **restart Hermes**, toggle the mic. Confirm in
-`%LOCALAPPDATA%\hermes\logs\agent.log`:
+Restart Hermes and confirm in the log:
+```
+Plugin 'monkevox' registered TTS provider: monkevox
+```
 
-```
-Plugin 'voicebox' registered TTS provider: voicebox
-```
+> The legacy `voicebox` plugin is still shipped for backward compatibility.
+> New installs should use `monkevox`.
 
 ### Discord bot
 
 ```bash
-# 1. Install dependencies (GPU machine with CUDA)
 pip install -r requirements-discord.txt
-
-# 2. Configure — copy the example and fill in your bot token
 cp discord_bot/.env.example .env
-#    edit .env → set DISCORD_BOT_TOKEN
-
-# 3. Pick your TTS backend in .env:
-#    MONKEVOX_TTS_BACKEND=qwen3      ← Qwen3-TTS on local GPU (default)
-#    MONKEVOX_TTS_BACKEND=voicebox   ← Voicebox desktop app
-
-# 4. Run the bot
+# edit .env → set DISCORD_BOT_TOKEN and MONKEVOX_TTS_BACKEND
 python run_discord_bot.py
 ```
 
-**Discord bot commands** (prefix: `!monke`):
+**Commands** (prefix: `!monke`):
 
 | Command | What it does |
 |---|---|
@@ -133,84 +144,100 @@ python run_discord_bot.py
 | `!monke say <text>` | Speak `<text>` in the monkey101 voice |
 | `!monke quip` | Drop a random monkey101 wisdom bomb |
 
-**GPU model selection** (set `QWEN3_TTS_MODEL` in `.env`):
+---
 
-| Model | VRAM | Quality | GPU |
-|---|---|---|---|
-| `Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice` | ~2.5 GB | Good | RTX 3050 (8 GB) |
-| `Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice` | ~4.2 GB | Better | RTX 5060 (16 GB) |
+## TTS backend details
+
+### Voicebox (default — zero deps)
+
+Just needs the [Voicebox app](https://voicebox.sh) running with a "Monke"
+profile. Works on Pi 5 — no GPU, no model downloads on the Hermes side.
+
+### LM Studio
+
+Load any TTS model in [LM Studio](https://lmstudio.ai) (e.g. Qwen3-TTS) and
+point monkevox at it. LM Studio exposes an OpenAI-compatible
+`/v1/audio/speech` endpoint.
+
+```yaml
+monkevox:
+  backend: lmstudio
+  lmstudio_url: http://127.0.0.1:1234
+  lmstudio_model: qwen3-tts     # model name as loaded in LM Studio
+```
+
+Or via env: `LMSTUDIO_URL`, `LMSTUDIO_TTS_MODEL`.
+
+### Qwen3-TTS (direct GPU)
+
+Runs [Qwen3-TTS](https://huggingface.co/collections/Qwen/qwen3-tts) directly
+on your NVIDIA GPU with voice cloning from the monkey reference audio.
+
+```bash
+pip install qwen-tts torch soundfile
+# optional: pip install flash-attn  (saves ~30% VRAM)
+```
+
+| Model | VRAM | GPU |
+|---|---|---|
+| `Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice` | ~2.5 GB | RTX 3050 (8 GB) |
+| `Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice` | ~4.2 GB | RTX 5060 (16 GB) |
+
+```yaml
+monkevox:
+  backend: qwen3
+  qwen3_model: Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice
+  qwen3_device: cuda:0
+```
 
 ---
 
 ## Usage
 
 Toggle Hermes' voice-conversation mode (mic). Every reply is spoken automatically
-in the Monke voice — no commands. A demo of the output:
+in the monkey101 voice — no commands. Demo:
 [`samples/monke_sample.wav`](samples/monke_sample.wav).
 
-## Tuning the voice (pitch, effects, character)
+## Tuning the voice
 
 **Voice character is tuned in the Voicebox app, not in this repo.** The plugin
-just calls the app's `/generate` with the **"Monke" profile**, so whatever the
-profile produces is what Hermes speaks. To change pitch / reverb / delay / the
-cloned sample:
+calls the app's `/generate` with the **"Monke" profile**, so whatever the profile
+produces is what Hermes speaks. Adjust pitch, reverb, delay, or swap the
+reference sample in the Voicebox app — Hermes picks it up on the next reply.
 
-1. Open the Voicebox app → the **Monke** profile.
-2. Adjust its **effects chain** (pitch, delay…), swap the reference **sample**,
-   or change the **engine**. Save.
-3. Hermes picks it up on the next reply — no code or restart needed.
-
-**Pronunciation** of stylised words (e.g. `monke` → `monkey`) is fixed in the
-plugin via a small lexicon in
-[`hermes-plugin/voicebox/__init__.py`](hermes-plugin/voicebox/__init__.py)
-(`_LEXICON`) — extend it for any word the model mispronounces.
+**Pronunciation** of stylised words (e.g. `monke` → `monkey`) is fixed via a
+lexicon in the plugin (`_LEXICON`). Extend it for any word the model
+mispronounces.
 
 ## Build a voice sample (profile)
 
 A profile is `profiles/<name>/reference.wav` (3–15 s, clean, mono) + a matching
 `reference.txt`. Three ways to make one:
 
-- **From a Voicebox export** — the `.voicebox.zip` the app produces
-  (`profiles/monke/profile-monke.voicebox.zip` is the Monke one). Re-import it
-  into the Voicebox app, or unzip it for the sample WAV + transcript.
+- **From a Voicebox export** — re-import
+  `profiles/monke/profile-monke.voicebox.zip` into the Voicebox app.
 - **From YouTube** —
-  [`scripts/make_sample_from_youtube.py`](scripts/make_sample_from_youtube.py)
-  (needs `yt-dlp` + `ffmpeg`; `pip install -r requirements-youtube.txt`):
-
-  ```powershell
-  python scripts\make_sample_from_youtube.py "https://youtu.be/ID" --name dave --start 0:30 --end 0:42
+  ```bash
+  python scripts/make_sample_from_youtube.py "https://youtu.be/ID" --name dave --start 0:30 --end 0:42
   ```
+  Needs `pip install -r requirements-youtube.txt`.
+- **Manually** — drop `reference.wav` + `reference.txt` into `profiles/<name>/`.
 
-  Downloads just that window, converts to clean mono WAV, and transcribes it with
-  **faster-whisper (large-v3, GPU-auto)** — accurate and matched to the audio,
-  which is what cloning needs. Lighter model via `--whisper-model distil-large-v3`
-  (or `small`); zero-dependency captions via `--transcript subs`. Always skim
-  `reference.txt` afterward.
-- **Manually** — drop your own `reference.wav` + `reference.txt` into
-  `profiles/<name>/`.
+## Performance
 
-Then add it as a cloned profile in the Voicebox app and point
-`tts.voicebox` at it (`profile`/`engine`).
-
-## Performance / speed
-
-- **Cold start ~15–20 s:** the first `/generate` after launching the Voicebox app
-  loads the luxtts model. **Warm calls are ~1.5–4 s.**
-- **Pre-warm:** generate one line in the Voicebox app right after opening it, so
-  the first Hermes reply is already fast.
-- **Faster, lower-fidelity:** the app's lighter engines (Kokoro, Chatterbox
-  Turbo) trade some cloning accuracy for speed — switch via `tts.voicebox.engine`.
-- **Keep the app running** — if it closes, synthesis fails with connection-refused.
+- **Voicebox cold start ~15–20 s** (first generate loads the model). Warm: ~1.5–4 s.
+- **Qwen3-TTS cold start ~10–15 s** (model download + load). Warm: ~1–3 s.
+- **LM Studio** — depends on the model loaded; typically warm after first call.
 
 ## Troubleshooting
 
-| Symptom | Cause / fix |
+| Symptom | Fix |
 |---|---|
-| No audio, `connection refused` | Voicebox app isn't running. Start it. |
-| No audio, plugin not used | A `tts.providers.voicebox` command entry is shadowing the plugin — remove it. |
-| Plugin missing from log | Not in `plugins.enabled`. Set `HERMES_PLUGINS_DEBUG=1` and check `agent.log`. |
-| First reply very slow | Cold model load — pre-warm (see above). |
-| Says "monk" not "monkey" | Extend `_LEXICON` in the plugin. |
+| `connection refused` | Backend app isn't running (Voicebox / LM Studio) |
+| Plugin not used | Check `plugins.enabled` includes `monkevox` |
+| First reply very slow | Cold model load — generate one line to pre-warm |
+| Says "monk" not "monkey" | Extend `_LEXICON` in the plugin |
+| Discord bot: no voice | Missing ffmpeg or PyNaCl (`pip install PyNaCl`) |
 
 ---
 
@@ -218,38 +245,34 @@ Then add it as a cloned profile in the Voicebox app and point
 
 ```
 monkevox/
+├── hermes-plugin/
+│   ├── monkevox/                   # multi-backend Hermes TTS plugin (v0.2)
+│   │   ├── plugin.yaml
+│   │   └── __init__.py
+│   └── voicebox/                   # legacy single-backend plugin (v0.1)
+│       ├── plugin.yaml
+│       └── __init__.py
 ├── discord_bot/                    # Discord TTS bot (monkey101 personality)
 │   ├── bot.py                      #   bot commands & voice playback
-│   ├── tts_engine.py               #   TTS backend abstraction (Qwen3 / Voicebox)
+│   ├── tts_engine.py               #   TTS backend abstraction
 │   ├── voicebox_client.py          #   async Voicebox REST API client
 │   ├── personality.py              #   monkey101 character & quips
 │   └── .env.example                #   config template
-├── hermes-plugin/voicebox/         # the native Hermes TTS plugin (source of truth)
-│   ├── plugin.yaml
-│   └── __init__.py
-├── profiles/monke/                 # the Monke voice (shared by both paths)
-│   ├── reference.wav / .txt        #   trimmed clone reference (3–15 s)
-│   ├── full.wav / .txt             #   full untrimmed source clip
-│   └── profile-monke.voicebox.zip  #   Voicebox app profile export (re-importable)
-├── samples/monke_sample.wav        # demo of the output voice
+├── profiles/monke/                 # the Monke voice (shared by all backends)
+│   ├── reference.wav / .txt
+│   ├── full.wav / .txt
+│   └── profile-monke.voicebox.zip
 ├── scripts/
-│   ├── install_hermes_plugin.ps1   # deploy the plugin into Hermes
-│   └── make_sample_from_youtube.py # build a profile from a YouTube clip
-├── run_discord_bot.py              # entry point for the Discord bot
-├── requirements-discord.txt        # Discord bot + Qwen3-TTS deps
-├── requirements-youtube.txt        # yt-dlp (for the sample script only)
+│   ├── install_hermes_plugin.ps1   # Windows installer
+│   ├── install_hermes_plugin.sh    # Linux / macOS / Pi installer
+│   └── make_sample_from_youtube.py # build a profile from YouTube
+├── run_discord_bot.py
+├── requirements-discord.txt
+├── requirements-youtube.txt
 ├── README.md · LICENSE · .gitignore
 ```
 
-## House rules
-
-- **One path, one source of truth** — the Voicebox native plugin lives here and is
-  *copied* into Hermes; edit it here.
-- **No absolute paths** — everything relative or config/env-driven.
-- **No committed venv / build artifacts.**
-- **Docs match reality** — this README describes the path that's actually wired and tested.
-
 ## License
 
-MIT — see [LICENSE](LICENSE). Voicebox and Hermes Agent are separate open-source
-projects with their own licenses; this repo is integration glue.
+MIT — see [LICENSE](LICENSE). Voicebox, LM Studio, Hermes Agent, and Qwen3-TTS
+are separate projects with their own licenses; this repo is integration glue.
