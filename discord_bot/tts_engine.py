@@ -1,0 +1,122 @@
+"""TTS engine abstraction with Voicebox and Qwen3-TTS backends.
+
+Picks the backend based on config / env:
+  MONKEVOX_TTS_BACKEND=voicebox   -> local Voicebox desktop app (REST API)
+  MONKEVOX_TTS_BACKEND=qwen3      -> local Qwen3-TTS on GPU (default)
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+import tempfile
+from abc import ABC, abstractmethod
+from pathlib import Path
+
+logger = logging.getLogger(__name__)
+
+PROFILES_DIR = Path(__file__).resolve().parent.parent / "profiles"
+
+
+class TTSEngine(ABC):
+    @abstractmethod
+    async def synthesize(self, text: str, output_path: Path) -> Path:
+        """Generate speech for *text*, write WAV to *output_path*, return it."""
+
+    async def close(self) -> None:
+        pass
+
+
+# ── Voicebox backend ────────────────────────────────────────────────────────
+
+class VoiceboxEngine(TTSEngine):
+    """Delegates to the local Voicebox desktop app via its REST API."""
+
+    def __init__(self) -> None:
+        from .voicebox_client import VoiceboxClient
+        self._client = VoiceboxClient()
+
+    async def synthesize(self, text: str, output_path: Path) -> Path:
+        return await self._client.synthesize(text, output_path)
+
+    async def close(self) -> None:
+        await self._client.close()
+
+
+# ── Qwen3-TTS backend ───────────────────────────────────────────────────────
+
+class Qwen3TTSEngine(TTSEngine):
+    """Runs Qwen3-TTS locally on GPU for voice-cloned synthesis."""
+
+    def __init__(
+        self,
+        model_id: str | None = None,
+        profile: str = "monke",
+        device: str | None = None,
+    ) -> None:
+        self.model_id = (
+            model_id
+            or os.getenv("QWEN3_TTS_MODEL")
+            or "Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice"
+        )
+        self.device = device or os.getenv("QWEN3_TTS_DEVICE") or "cuda:0"
+        self._profile = profile
+        self._model = None
+        self._ref_audio = str(PROFILES_DIR / profile / "reference.wav")
+        self._ref_text = (PROFILES_DIR / profile / "reference.txt").read_text(
+            encoding="utf-8"
+        ).strip()
+        self._lock = asyncio.Lock()
+
+    def _load_model(self):
+        if self._model is not None:
+            return self._model
+        import torch
+        from qwen_tts import Qwen3TTSModel
+
+        logger.info("Loading Qwen3-TTS model %s on %s …", self.model_id, self.device)
+        self._model = Qwen3TTSModel.from_pretrained(
+            self.model_id,
+            device_map=self.device,
+            dtype=torch.bfloat16,
+        )
+        logger.info("Qwen3-TTS model loaded.")
+        return self._model
+
+    async def synthesize(self, text: str, output_path: Path) -> Path:
+        import re
+        from .voicebox_client import _fix_pronunciation
+
+        spoken = _fix_pronunciation(text.strip())
+        if not spoken:
+            raise ValueError("empty text")
+
+        async with self._lock:
+            loop = asyncio.get_running_loop()
+            await loop.run_in_executor(None, self._synthesize_sync, spoken, output_path)
+        return output_path
+
+    def _synthesize_sync(self, text: str, output_path: Path) -> None:
+        import soundfile as sf
+
+        model = self._load_model()
+        wavs, sr = model.generate_voice_clone(
+            text=text,
+            ref_audio=self._ref_audio,
+            ref_text=self._ref_text,
+            language="English",
+        )
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        sf.write(str(output_path), wavs[0], sr)
+
+
+# ── Factory ──────────────────────────────────────────────────────────────────
+
+def create_engine(backend: str | None = None, **kwargs) -> TTSEngine:
+    backend = (backend or os.getenv("MONKEVOX_TTS_BACKEND") or "qwen3").lower()
+    if backend == "voicebox":
+        return VoiceboxEngine()
+    if backend == "qwen3":
+        return Qwen3TTSEngine(**kwargs)
+    raise ValueError(f"Unknown TTS backend: {backend!r} (use 'voicebox' or 'qwen3')")
