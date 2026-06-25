@@ -4,13 +4,14 @@ Give **[Hermes Agent Desktop](https://github.com/NousResearch/hermes-agent)** an
 **Discord** a cloned **"monkey101"** voice — local-first, no cloud, no API key, no
 subscription.
 
-Three local TTS backends, one cloned voice:
+Three TTS backends, one cloned voice:
 
 | Backend | What runs | Best for |
 |---|---|---|
 | **Voicebox** (default) | Voicebox desktop app REST API | Pi 5, low-VRAM, zero deps |
 | **LM Studio** | LM Studio's OpenAI-compatible TTS | Load any TTS model (Qwen3-TTS, etc.) in LM Studio |
 | **Qwen3-TTS** | Direct GPU inference via `qwen-tts` | RTX 3050 (0.6B) / RTX 5060 (1.7B) |
+| **monkevox server** | Qwen3-TTS over HTTP (OpenAI-compatible) | **Pi 5 → GPU machine over Tailscale** |
 
 Two delivery paths:
 
@@ -18,6 +19,21 @@ Two delivery paths:
    plugin system. Every Hermes reply is spoken in the monkey101 voice.
 2. **Discord TTS bot** (`discord_bot/`) — joins voice channels and speaks with the
    monkey101 personality.
+
+### Pi 5 + GPU split (Tailscale)
+
+The Pi 5 (4 GB) can't run Qwen3-TTS locally. The intended setup:
+
+```
+Pi 5 (Hermes Agent)  ──Tailscale──▶  GPU machine (3050/5060)
+  monkevox plugin                      serve_tts.py (Qwen3-TTS)
+  backend: lmstudio                    or LM Studio / Voicebox
+  lmstudio_url: http://100.x.x.x:8817
+```
+
+The GPU machine runs `scripts/serve_tts.py` (or LM Studio with Qwen3-TTS
+loaded). Hermes on the Pi uses the `lmstudio` backend pointed at the
+Tailscale IP. The Discord bot also runs on the GPU machine.
 
 ---
 
@@ -27,11 +43,11 @@ Two delivery paths:
 
 ```mermaid
 flowchart LR
-    A[Hermes reply text] -->|tts.provider: monkevox| B[monkevox plugin]
+    A[Hermes on Pi 5] -->|tts.provider: monkevox| B[monkevox plugin]
     B --> C{backend}
-    C -->|voicebox| D[Voicebox app<br/>127.0.0.1:17493]
-    C -->|lmstudio| E[LM Studio<br/>127.0.0.1:1234]
-    C -->|qwen3| F[Qwen3-TTS<br/>local GPU]
+    C -->|voicebox| D[Voicebox app<br/>local or Tailscale]
+    C -->|lmstudio| E[serve_tts.py / LM Studio<br/>GPU via Tailscale]
+    C -->|qwen3| F[Qwen3-TTS<br/>local GPU only]
     D --> G[WAV]
     E --> G
     F --> G
@@ -39,6 +55,7 @@ flowchart LR
 ```
 
 The plugin runs **in Hermes' own process** and **survives Hermes updates**.
+For Pi 5, use `lmstudio` backend pointed at your GPU machine over Tailscale.
 
 ### Discord bot
 
@@ -125,6 +142,33 @@ Plugin 'monkevox' registered TTS provider: monkevox
 
 > The legacy `voicebox` plugin is still shipped for backward compatibility.
 > New installs should use `monkevox`.
+
+### TTS server (Pi 5 → GPU over Tailscale)
+
+Run on your GPU machine to serve Qwen3-TTS to the Pi 5 over Tailscale:
+
+```bash
+# On the GPU machine (e.g. Tailscale IP 100.64.1.5)
+pip install qwen-tts torch soundfile
+python scripts/serve_tts.py --preload
+# Serves on 0.0.0.0:8817
+```
+
+Then on the Pi 5, set `config.yaml`:
+
+```yaml
+tts:
+  provider: monkevox
+  monkevox:
+    backend: lmstudio
+    lmstudio_url: http://100.64.1.5:8817    # ← your GPU's Tailscale IP
+```
+
+The server exposes an OpenAI-compatible `/v1/audio/speech` endpoint, so it
+also works with LM Studio clients, the Discord bot, or any OpenAI TTS tool.
+
+Env vars for the server: `QWEN3_TTS_MODEL`, `QWEN3_TTS_DEVICE`,
+`MONKEVOX_HOST`, `MONKEVOX_PORT`.
 
 ### Discord bot
 
@@ -265,6 +309,7 @@ monkevox/
 ├── scripts/
 │   ├── install_hermes_plugin.ps1   # Windows installer
 │   ├── install_hermes_plugin.sh    # Linux / macOS / Pi installer
+│   ├── serve_tts.py                # Qwen3-TTS HTTP server (Pi→GPU over Tailscale)
 │   └── make_sample_from_youtube.py # build a profile from YouTube
 ├── run_discord_bot.py
 ├── requirements-discord.txt
