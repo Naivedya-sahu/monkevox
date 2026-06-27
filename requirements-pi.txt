@@ -1,0 +1,9 @@
+# Pi 5 setup — Pocket TTS for CPU-only voice cloning
+# Runs real-time on ARM64, clones the monke voice from reference.wav
+pocket-tts
+soundfile
+numpy
+
+# Also needed for Discord bot on Pi (if running bot on Pi too)
+# discord.py[voice]>=2.3
+# PyNaCl>=1.5

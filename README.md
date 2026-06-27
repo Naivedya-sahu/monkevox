@@ -4,14 +4,14 @@ Give **[Hermes Agent Desktop](https://github.com/NousResearch/hermes-agent)** an
 **Discord** a cloned **"monkey101"** voice — local-first, no cloud, no API key, no
 subscription.
 
-Three TTS backends, one cloned voice:
+Four TTS backends, one cloned voice:
 
 | Backend | What runs | Best for |
 |---|---|---|
-| **Voicebox** (default) | Voicebox desktop app REST API | Pi 5, low-VRAM, zero deps |
-| **LM Studio** | LM Studio's OpenAI-compatible TTS | Load any TTS model (Qwen3-TTS, etc.) in LM Studio |
+| **Pocket TTS** (default) | Kyutai Pocket TTS, CPU voice cloning | **Pi 5 — no GPU, no Docker, no network** |
+| **Voicebox** | Voicebox desktop app REST API | Desktop / low-VRAM setups |
+| **LM Studio** | LM Studio's OpenAI-compatible TTS | Load any TTS model in LM Studio |
 | **Qwen3-TTS** | Direct GPU inference via `qwen-tts` | RTX 3050 (0.6B) / RTX 5060 (1.7B) |
-| **monkevox server** | Qwen3-TTS over HTTP (OpenAI-compatible) | **Pi 5 → GPU machine over Tailscale** |
 
 Two delivery paths:
 
@@ -45,10 +45,12 @@ Tailscale IP. The Discord bot also runs on the GPU machine.
 flowchart LR
     A[Hermes on Pi 5] -->|tts.provider: monkevox| B[monkevox plugin]
     B --> C{backend}
+    C -->|pocket| P[Pocket TTS<br/>CPU voice cloning]
     C -->|voicebox| D[Voicebox app<br/>local or Tailscale]
     C -->|lmstudio| E[serve_tts.py / LM Studio<br/>GPU via Tailscale]
     C -->|qwen3| F[Qwen3-TTS<br/>local GPU only]
-    D --> G[WAV]
+    P --> G[WAV]
+    D --> G
     E --> G
     F --> G
     G --> H[Hermes plays the reply]
@@ -63,10 +65,12 @@ For Pi 5, use `lmstudio` backend pointed at your GPU machine over Tailscale.
 flowchart LR
     A[Discord<br/>!monke say ...] --> B[monkey101 bot]
     B -->|personality pass| C{backend}
+    C -->|pocket| P[Pocket TTS CPU]
     C -->|voicebox| D[Voicebox app]
     C -->|lmstudio| E[LM Studio]
     C -->|qwen3| F[Qwen3-TTS GPU]
-    D --> G[WAV]
+    P --> G[WAV]
+    D --> G
     E --> G
     F --> G
     G --> H[Discord voice channel]
@@ -113,12 +117,14 @@ Then add to your Hermes `config.yaml`:
 tts:
   provider: monkevox
   monkevox:
-    backend: voicebox          # voicebox | lmstudio | qwen3
+    backend: pocket            # pocket | voicebox | lmstudio | qwen3
     output_format: wav
-    # ── voicebox (default — great for Pi 5) ──
-    voicebox_url: http://127.0.0.1:17493
-    profile: Monke
-    engine: luxtts
+    # ── pocket (default — Pi 5 CPU, no GPU needed) ──
+    # profile: monke
+    # ── voicebox ──
+    # voicebox_url: http://127.0.0.1:17493
+    # profile: Monke
+    # engine: luxtts
     # ── lmstudio (load Qwen3-TTS or any TTS in LM Studio) ──
     # lmstudio_url: http://127.0.0.1:1234
     # lmstudio_model: qwen3-tts
@@ -192,10 +198,26 @@ python run_discord_bot.py
 
 ## TTS backend details
 
-### Voicebox (default — zero deps)
+### Pocket TTS (default — Pi 5 CPU)
 
-Just needs the [Voicebox app](https://voicebox.sh) running with a "Monke"
-profile. Works on Pi 5 — no GPU, no model downloads on the Hermes side.
+Zero-shot voice cloning via [Kyutai Pocket TTS](https://github.com/kyutai-labs/pocket-tts).
+Runs real-time on ARM64 CPU — no GPU, no Docker, no network needed. Clones
+the monkey101 voice from `profiles/monke/reference.wav`.
+
+```bash
+pip install pocket-tts soundfile numpy
+```
+
+```yaml
+monkevox:
+  backend: pocket
+  # profile: monke            # default voice profile
+```
+
+### Voicebox
+
+Needs the [Voicebox app](https://voicebox.sh) running with a "Monke"
+profile. Desktop / low-VRAM setups.
 
 ### LM Studio
 

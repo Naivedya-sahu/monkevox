@@ -1,9 +1,10 @@
-"""TTS engine abstraction with Voicebox, LM Studio, and Qwen3-TTS backends.
+"""TTS engine abstraction with multiple backends.
 
 Picks the backend based on config / env:
+  MONKEVOX_TTS_BACKEND=pocket     -> Pocket TTS, CPU voice cloning (default)
   MONKEVOX_TTS_BACKEND=voicebox   -> local Voicebox desktop app (REST API)
   MONKEVOX_TTS_BACKEND=lmstudio   -> LM Studio's OpenAI-compatible TTS API
-  MONKEVOX_TTS_BACKEND=qwen3      -> local Qwen3-TTS on GPU (default)
+  MONKEVOX_TTS_BACKEND=qwen3      -> local Qwen3-TTS on GPU
 """
 
 from __future__ import annotations
@@ -28,6 +29,58 @@ class TTSEngine(ABC):
 
     async def close(self) -> None:
         pass
+
+
+# ── Pocket TTS backend (Pi 5 CPU) ───────────────────────────────────────────
+
+class PocketTTSEngine(TTSEngine):
+    """Zero-shot voice cloning via Pocket TTS — runs on Pi 5 CPU."""
+
+    def __init__(self, profile: str = "monke") -> None:
+        self._ref_audio = str(PROFILES_DIR / profile / "reference.wav")
+        self._model = None
+        self._voice = None
+        self._lock = asyncio.Lock()
+
+    def _load(self):
+        if self._model is not None:
+            return
+        from pocket_tts import TTSModel
+
+        logger.info("Loading Pocket TTS model …")
+        self._model = TTSModel.load_model()
+        logger.info("Cloning voice from %s …", self._ref_audio)
+        self._voice = self._model.get_state_for_audio_prompt(self._ref_audio)
+        logger.info("Pocket TTS ready.")
+
+    def _synthesize_sync(self, text: str, output_path: Path) -> None:
+        import numpy as np
+        import soundfile as sf
+
+        self._load()
+        audio = self._model.generate_audio(self._voice, text)
+        if isinstance(audio, tuple):
+            samples, sr = audio
+        else:
+            samples = audio
+            sr = 24000
+        if hasattr(samples, "numpy"):
+            samples = samples.numpy()
+        samples = np.squeeze(samples)
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        sf.write(str(output_path), samples, sr)
+
+    async def synthesize(self, text: str, output_path: Path) -> Path:
+        from .voicebox_client import _fix_pronunciation
+
+        spoken = _fix_pronunciation(text.strip())
+        if not spoken:
+            raise ValueError("empty text")
+
+        async with self._lock:
+            loop = asyncio.get_running_loop()
+            await loop.run_in_executor(None, self._synthesize_sync, spoken, output_path)
+        return output_path
 
 
 # ── Voicebox backend ────────────────────────────────────────────────────────
@@ -166,7 +219,9 @@ class Qwen3TTSEngine(TTSEngine):
 # ── Factory ──────────────────────────────────────────────────────────────────
 
 def create_engine(backend: str | None = None, **kwargs) -> TTSEngine:
-    backend = (backend or os.getenv("MONKEVOX_TTS_BACKEND") or "qwen3").lower()
+    backend = (backend or os.getenv("MONKEVOX_TTS_BACKEND") or "pocket").lower()
+    if backend == "pocket":
+        return PocketTTSEngine(**kwargs)
     if backend == "voicebox":
         return VoiceboxEngine()
     if backend == "lmstudio":
@@ -174,5 +229,6 @@ def create_engine(backend: str | None = None, **kwargs) -> TTSEngine:
     if backend == "qwen3":
         return Qwen3TTSEngine(**kwargs)
     raise ValueError(
-        f"Unknown TTS backend: {backend!r} (use 'voicebox', 'lmstudio', or 'qwen3')"
+        f"Unknown TTS backend: {backend!r} "
+        f"(use 'pocket', 'voicebox', 'lmstudio', or 'qwen3')"
     )

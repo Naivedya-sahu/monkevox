@@ -1,11 +1,14 @@
 name: monkevox
-version: 0.2.0
+version: 0.3.0
 description: >
-  monkey101 TTS plugin for Hermes Agent. Speaks with a cloned Monke voice
-  using local TTS backends — Voicebox desktop app, LM Studio, or Qwen3-TTS.
-  No cloud, no API key. Runs in-process.
+  monkey101 TTS plugin for Hermes Agent. Cloned Monke voice with custom
+  personality. Backends: Pocket TTS (Pi 5 CPU, default), Voicebox,
+  LM Studio, Qwen3-TTS. No cloud, no API key.
 author: Naivedya Sahu
 kind: backend
 homepage: https://github.com/naivedya-sahu/monkevox
 install:
-  pip: []
+  pip:
+    - pocket-tts
+    - soundfile
+    - numpy

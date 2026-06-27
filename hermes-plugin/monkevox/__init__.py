@@ -1,12 +1,15 @@
 """monkevox — monkey101 TTS plugin for Hermes Agent.
 
-Multi-backend TTS with the cloned Monke voice. Supports three local backends:
+Multi-backend TTS with the cloned Monke voice. Supports four local backends:
 
-  1. **voicebox** (default) — Voicebox desktop app REST API. Zero deps,
-     runs on Pi 5 / low-VRAM. Requires the app running on 127.0.0.1:17493.
-  2. **lmstudio** — LM Studio's local TTS API. Point it at any TTS model
+  1. **pocket** (default) — Pocket TTS by Kyutai. Zero-shot voice cloning,
+     100M params, runs real-time on Pi 5 CPU. No GPU, no Docker.
+  2. **voicebox** — Voicebox desktop app REST API. Zero deps on the Hermes
+     side. Requires the app running on 127.0.0.1:17493.
+  3. **lmstudio** — LM Studio's local TTS API. Point it at any TTS model
      loaded in LM Studio (e.g. Qwen3-TTS via LM Studio's model loader).
-  3. **qwen3** — Qwen3-TTS loaded directly on a local GPU via qwen-tts.
+     Also used for remote TTS over Tailscale via serve_tts.py.
+  4. **qwen3** — Qwen3-TTS loaded directly on a local GPU via qwen-tts.
      Needs CUDA + torch. Best for 3050/5060 setups.
 
 config.yaml::
@@ -14,18 +17,20 @@ config.yaml::
     tts:
       provider: monkevox
       monkevox:
-        backend: voicebox          # voicebox | lmstudio | qwen3
+        backend: pocket            # pocket | voicebox | lmstudio | qwen3
         output_format: wav
+        profile: monke             # voice profile (profiles/<name>/)
+        # pocket settings (default — Pi 5 CPU)
+        # (no extra config needed, clones from profiles/<profile>/reference.wav)
         # voicebox settings
-        voicebox_url: http://127.0.0.1:17493
-        profile: Monke
-        engine: luxtts
-        # lmstudio settings
-        lmstudio_url: http://127.0.0.1:1234
-        lmstudio_model: qwen3-tts
+        # voicebox_url: http://127.0.0.1:17493
+        # engine: luxtts
+        # lmstudio settings (local or remote over Tailscale)
+        # lmstudio_url: http://127.0.0.1:1234
+        # lmstudio_model: qwen3-tts
         # qwen3 settings
-        qwen3_model: Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice
-        qwen3_device: cuda:0
+        # qwen3_model: Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice
+        # qwen3_device: cuda:0
     plugins:
       enabled: [monkevox]
 
@@ -127,6 +132,48 @@ def _write_audio(audio: bytes, output_path: str, fmt: str) -> str:
         except OSError:
             pass
     return str(out)
+
+
+# ── Backend: Pocket TTS (Pi 5 CPU) ───────────────────────────────────────────
+
+_pocket_model = None
+_pocket_voice = None
+
+
+def _synth_pocket(text: str, cfg: Dict[str, Any]) -> bytes:
+    """Zero-shot voice clone via Pocket TTS — runs on Pi 5 CPU."""
+    global _pocket_model, _pocket_voice
+
+    import io
+    import numpy as np
+    import soundfile as sf
+    from pocket_tts import TTSModel
+
+    profile = _setting(cfg, "profile", "MONKEVOX_PROFILE", "monke")
+    ref_audio = str(_PROFILES_DIR / profile / "reference.wav")
+
+    if _pocket_model is None:
+        logger.info("monkevox: loading Pocket TTS model …")
+        _pocket_model = TTSModel.load_model()
+        logger.info("monkevox: Pocket TTS loaded.")
+
+    if _pocket_voice is None:
+        logger.info("monkevox: cloning voice from %s …", ref_audio)
+        _pocket_voice = _pocket_model.get_state_for_audio_prompt(ref_audio)
+        logger.info("monkevox: voice cloned.")
+
+    audio = _pocket_model.generate_audio(_pocket_voice, text)
+    buf = io.BytesIO()
+    if isinstance(audio, tuple):
+        samples, sr = audio
+    else:
+        samples = audio
+        sr = 24000
+    if hasattr(samples, "numpy"):
+        samples = samples.numpy()
+    samples = np.squeeze(samples)
+    sf.write(buf, samples, sr, format="WAV")
+    return buf.getvalue()
 
 
 # ── Backend: Voicebox ────────────────────────────────────────────────────────
@@ -239,6 +286,7 @@ def _synth_qwen3(text: str, cfg: Dict[str, Any]) -> bytes:
 # ── Main provider ────────────────────────────────────────────────────────────
 
 _BACKENDS = {
+    "pocket": _synth_pocket,
     "voicebox": _synth_voicebox,
     "lmstudio": _synth_lmstudio,
     "qwen3": _synth_qwen3,
@@ -260,10 +308,16 @@ class MonkevoxTTSProvider(TTSProvider):
         return _load_monkevox_cfg()
 
     def _backend_name(self) -> str:
-        return _setting(self._cfg(), "backend", "MONKEVOX_TTS_BACKEND", "voicebox")
+        return _setting(self._cfg(), "backend", "MONKEVOX_TTS_BACKEND", "pocket")
 
     def is_available(self) -> bool:
         backend = self._backend_name()
+        if backend == "pocket":
+            try:
+                import pocket_tts
+                return True
+            except ImportError:
+                return False
         if backend == "voicebox":
             url = _setting(self._cfg(), "voicebox_url", "VOICEBOX_URL",
                            "http://127.0.0.1:17493").rstrip("/")
@@ -292,10 +346,10 @@ class MonkevoxTTSProvider(TTSProvider):
         return {
             "name": "monkevox",
             "badge": "local",
-            "tag": "monkey101 voice — Voicebox / LM Studio / Qwen3-TTS (local)",
+            "tag": "monkey101 voice — Pocket TTS / Voicebox / LM Studio / Qwen3-TTS",
             "env_vars": [
                 {"name": "MONKEVOX_TTS_BACKEND",
-                 "description": "TTS backend: voicebox, lmstudio, or qwen3",
+                 "description": "TTS backend: pocket, voicebox, lmstudio, or qwen3",
                  "required": False},
             ],
         }
