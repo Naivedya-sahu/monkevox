@@ -1,0 +1,8 @@
+# TTS server (scripts/serve_tts.py) — run on GPU machine, serve to Pi 5 over Tailscale
+# The 0.6B model fits on a 3050 (8 GB); the 1.7B model needs a 5060 (16 GB).
+qwen-tts
+torch>=2.0
+soundfile
+
+# Optional: faster attention (saves ~30% VRAM)
+# pip install flash-attn

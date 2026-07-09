@@ -20,6 +20,11 @@ out*.wav
 # Local-only overrides
 *.local.*
 .env
+.env.*
+!.env.example
+
+# Discord bot temp audio
+/monkevox_tts/
 
 # OS cruft
 .DS_Store

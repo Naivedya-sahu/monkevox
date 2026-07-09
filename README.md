@@ -1,157 +1,189 @@
-# 🐵 monke-voice
+# 🐵 monkevox
 
-Give **[Hermes Agent Desktop](https://github.com/NousResearch/hermes-agent)** a
-cloned **"Monke"** voice — local-first, no cloud, no API key, no subscription.
+Give **[Hermes Agent Desktop](https://github.com/NousResearch/hermes-agent)** and
+**Discord** a cloned **"monkey101"** voice, using Hermes' own **native**
+integration points — no custom plugin, no custom bot, no custom server.
 
-A small **native Hermes TTS plugin** routes every reply to the local
-**[Voicebox app](https://voicebox.sh)**, which holds the cloned voice and runs
-the model. Hermes itself needs no torch, no model, no GPU — which is exactly
-what makes this run on a small (4 GB) laptop GPU where hosting a cloning model
-inside Hermes wouldn't fit.
+## How it fits together
+
+```
+Laptop / desktop (GPU)              Pi 5 (Hermes harness)
+┌────────────────────────┐          ┌───────────────────────────────┐
+│ Voicebox app            │  Tailscale  │ Hermes Agent Desktop            │
+│  • "monke" cloned voice │◀───────────▶│  tts.provider  → command script │
+│  • TTS: /generate/stream│             │  stt.provider  → command script │
+│  • STT: /transcribe     │             │  gateway.discord → hermes gateway│
+└────────────────────────┘             └───────────────────────────────┘
+```
+
+**Voicebox** ([jamiepine/voicebox](https://github.com/jamiepine/voicebox)) does
+all the actual voice work — cloned TTS and Whisper STT — on your laptop or
+desktop GPU. **Hermes** talks to it through its own built-in `command`-type
+TTS/STT providers (two tiny shell scripts, no plugin) and its own built-in
+**messaging gateway** (`hermes gateway`) for Discord — so Discord voice
+channels are a real two-way conversation: join → listen → transcribe → agent
+reply → speak, all handled natively by Hermes.
+
+The Pi 5 does no model inference at all — it's a pure harness, same as
+before, just without a custom Python layer in between.
 
 ---
 
-## How it works
+## Deploy
 
-```mermaid
-flowchart LR
-    A[Hermes reply text] -->|tts.provider: voicebox| B[voicebox plugin<br/>synthesize]
-    B -->|POST /generate| C[Voicebox app<br/>127.0.0.1:17493]
-    C -->|luxtts + &quot;Monke&quot; profile| D[WAV bytes]
-    D --> B
-    B --> E[Hermes plays the reply]
+### 1. Voicebox (laptop/desktop — your GPU compute)
+
+1. Install the [Voicebox app](https://github.com/jamiepine/voicebox).
+2. Import the cloned voice: **Profiles → Import** →
+   `profiles/monke/profile-monke.voicebox.zip`.
+3. **Settings → Server Connection → toggle "Remote"** — this binds the API
+   to `0.0.0.0:17493` instead of localhost, so the Pi can reach it.
+4. Pick a lightweight engine for the profile — **`luxtts`** (~1 GB VRAM,
+   English) is the default and fits any laptop GPU. Voicebox also bundles
+   Qwen3-TTS, Chatterbox, TADA, and Kokoro if you want to switch later.
+5. Install [Tailscale](https://tailscale.com) on this machine (same network
+   as the Pi). Note its Tailscale IP — you'll need it on the Pi.
+6. Keep the app running. It's now serving both TTS and STT to your Tailscale
+   network on port `17493`.
+
+Look up the imported profile's ID once (used by the Pi's TTS script):
+```bash
+curl -s http://<tailscale-ip>:17493/profiles | jq '.[] | select(.name|test("monke";"i")) | .id'
 ```
 
-```
-Hermes reply text
-  -> tts.provider = voicebox   (native plugin, in Hermes' process)
-  -> POST /generate {profile: Monke, engine: luxtts}  to the Voicebox app
-  -> poll GET /history/{id} until "completed"
-  -> GET /audio/{id} -> WAV -> Hermes plays it
-```
+### 2. Hermes on the Pi 5
 
-The plugin is **stdlib-only** and runs **in Hermes' own process** — no per-reply
-subprocess. As a user plugin it also **survives Hermes updates** (unlike editing
-Hermes' core, which gets clobbered).
+Install Tailscale on the Pi too, then copy `hermes-config/` into place
+(anywhere — the paths in config.yaml just need to point at it):
 
----
-
-## Requirements
-
-- **[Voicebox desktop app](https://voicebox.sh)** with a cloned **"Monke"**
-  profile, and it **must be running** (it serves the REST API on
-  `127.0.0.1:17493`).
-- **[Hermes Agent Desktop](https://github.com/NousResearch/hermes-agent)**.
-
-No Python packages, no GPU, no model downloads on the Hermes side.
-
----
-
-## Install
-
-```powershell
-# from the repo root — copies the plugin + prints the config block
-powershell -ExecutionPolicy Bypass -File scripts\install_hermes_plugin.ps1
+```bash
+git clone <this-repo> ~/monkevox
 ```
 
-That copies `hermes-plugin/voicebox/` to `%LOCALAPPDATA%\hermes\plugins\voicebox\`.
-Then add to `%LOCALAPPDATA%\hermes\config.yaml`:
+Merge [`hermes-config/config.yaml.example`](hermes-config/config.yaml.example)
+into Hermes' `config.yaml`, and
+[`hermes-config/.env.example`](hermes-config/.env.example) into Hermes' `.env`
+(fill in `VOICEBOX_URL` with the laptop's Tailscale IP and the
+`VOICEBOX_PROFILE_ID` from step 1). Install `curl` and `jq` if not already
+present: `sudo apt install curl jq`.
+
+That's the whole TTS/STT setup — two `command` providers, no plugin:
 
 ```yaml
 tts:
   provider: voicebox
-  voicebox:
-    output_format: wav      # Voicebox returns WAV
-    engine: luxtts          # the Monke profile's cloned engine
-plugins:
-  enabled:
-    - voicebox              # plugins are opt-in
-voice:
-  auto_tts: true            # speak every reply in voice-conversation mode
+  providers:
+    voicebox:
+      type: command
+      command: "/home/pi/monkevox/hermes-config/voicebox-speak.sh {input_path} {output_path}"
+      output_format: wav
+
+stt:
+  enabled: true
+  provider: voicebox
+  providers:
+    voicebox:
+      type: command
+      command: "/home/pi/monkevox/hermes-config/voicebox-transcribe.sh {input_path} {output_path}"
 ```
 
-> **Precedence gotcha:** there must be **no** `tts.providers.voicebox`
-> (`type: command`) entry — a command provider shadows the plugin. Order is:
-> built-in > command > plugin.
+Restart Hermes (or reload config) and confirm the mic voice mode speaks in
+the cloned voice — this already covers Hermes' own CLI/desktop voice mode.
 
-Finally: **open the Voicebox app**, **restart Hermes**, toggle the mic. Confirm in
-`%LOCALAPPDATA%\hermes\logs\agent.log`:
+### 3. Discord — native gateway, no bot code
 
+Hermes ships its own Discord integration as part of the messaging gateway.
+Run the interactive setup once:
+
+```bash
+hermes gateway setup
 ```
-Plugin 'voicebox' registered TTS provider: voicebox
+
+This walks you through the bot token (create one at the
+[Discord Developer Portal](https://discord.com/developers/applications),
+enable **Message Content** + **Server Members** intents), allowed users, and
+writes the `gateway.platforms.discord` block for you. Then:
+
+```bash
+hermes gateway            # run in foreground
+hermes gateway install    # or install as a background service
+hermes gateway start
 ```
+
+Invite the bot, join a voice channel, and have it join too (voice-channel
+join is triggered from Discord the same way any Hermes voice session
+starts — see `hermes gateway --help` / the interactive setup for the exact
+trigger in your installed version). From there: it listens per-speaker,
+detects end-of-utterance by silence, transcribes via the `voicebox`
+STT script above, runs the transcript through the real Hermes agent, and
+speaks the reply back via the `voicebox` TTS script — a genuine back-and-forth
+conversation, not a canned command.
 
 ---
 
-## Usage
+## Fallback: free cloud voice (no Voicebox, no code)
 
-Toggle Hermes' voice-conversation mode (mic). Every reply is spoken automatically
-in the Monke voice — no commands. A demo of the output:
-[`samples/monke_sample.wav`](samples/monke_sample.wav).
+If the laptop/Voicebox is offline, swap the two provider blocks for Hermes'
+built-in providers — a config change, nothing to install or write:
 
-## Tuning the voice (pitch, effects, character)
+```yaml
+tts:
+  provider: edge      # free, no API key — but no cloned voice
+stt:
+  enabled: true
+  provider: local       # faster-whisper on the Pi's own CPU
+```
 
-**Voice character is tuned in the Voicebox app, not in this repo.** The plugin
-just calls the app's `/generate` with the **"Monke" profile**, so whatever the
-profile produces is what Hermes speaks. To change pitch / reverb / delay / the
-cloned sample:
+Or, for a free-tier cloud option:
 
-1. Open the Voicebox app → the **Monke** profile.
-2. Adjust its **effects chain** (pitch, delay…), swap the reference **sample**,
-   or change the **engine**. Save.
-3. Hermes picks it up on the next reply — no code or restart needed.
+```yaml
+tts:
+  provider: gemini     # Google, needs GEMINI_API_KEY, generous free tier
+stt:
+  enabled: true
+  provider: groq         # Groq Whisper, needs GROQ_API_KEY, generous free tier
+```
 
-**Pronunciation** of stylised words (e.g. `monke` → `monkey`) is fixed in the
-plugin via a small lexicon in
-[`hermes-plugin/voicebox/__init__.py`](hermes-plugin/voicebox/__init__.py)
-(`_LEXICON`) — extend it for any word the model mispronounces.
+None of these clone the monkey101 voice — that only comes from Voicebox with
+the imported profile. They're a stopgap for when the GPU machine is off.
+
+---
+
+## Tuning the voice
+
+Voice character is tuned **in the Voicebox app**, not in this repo — pitch,
+reverb, delay, the effects chain, or the reference sample itself. Changes
+apply on the next reply, no restart needed on either side.
+
+**Pronunciation** of stylised words (e.g. `monke` → `monkey`) isn't
+special-cased anymore since there's no custom code in the loop — say it the
+way you want it pronounced in the reference sample and reference text, or
+adjust it via Voicebox's own text-normalization/personality features.
 
 ## Build a voice sample (profile)
 
-A profile is `profiles/<name>/reference.wav` (3–15 s, clean, mono) + a matching
-`reference.txt`. Three ways to make one:
+A profile is `profiles/<name>/reference.wav` (3–15 s, clean, mono) + a
+matching `reference.txt`. Three ways to make one:
 
-- **From a Voicebox export** — the `.voicebox.zip` the app produces
-  (`profiles/monke/profile-monke.voicebox.zip` is the Monke one). Re-import it
-  into the Voicebox app, or unzip it for the sample WAV + transcript.
+- **From a Voicebox export** — re-import
+  `profiles/monke/profile-monke.voicebox.zip` into the Voicebox app.
 - **From YouTube** —
-  [`scripts/make_sample_from_youtube.py`](scripts/make_sample_from_youtube.py)
-  (needs `yt-dlp` + `ffmpeg`; `pip install -r requirements-youtube.txt`):
-
-  ```powershell
-  python scripts\make_sample_from_youtube.py "https://youtu.be/ID" --name dave --start 0:30 --end 0:42
+  ```bash
+  python scripts/make_sample_from_youtube.py "https://youtu.be/ID" --name dave --start 0:30 --end 0:42
   ```
-
-  Downloads just that window, converts to clean mono WAV, and transcribes it with
-  **faster-whisper (large-v3, GPU-auto)** — accurate and matched to the audio,
-  which is what cloning needs. Lighter model via `--whisper-model distil-large-v3`
-  (or `small`); zero-dependency captions via `--transcript subs`. Always skim
-  `reference.txt` afterward.
-- **Manually** — drop your own `reference.wav` + `reference.txt` into
-  `profiles/<name>/`.
-
-Then add it as a cloned profile in the Voicebox app and point
-`tts.voicebox` at it (`profile`/`engine`).
-
-## Performance / speed
-
-- **Cold start ~15–20 s:** the first `/generate` after launching the Voicebox app
-  loads the luxtts model. **Warm calls are ~1.5–4 s.**
-- **Pre-warm:** generate one line in the Voicebox app right after opening it, so
-  the first Hermes reply is already fast.
-- **Faster, lower-fidelity:** the app's lighter engines (Kokoro, Chatterbox
-  Turbo) trade some cloning accuracy for speed — switch via `tts.voicebox.engine`.
-- **Keep the app running** — if it closes, synthesis fails with connection-refused.
+  Needs `pip install -r requirements-youtube.txt`.
+- **Manually** — drop `reference.wav` + `reference.txt` into `profiles/<name>/`,
+  then import/create the profile in the Voicebox app.
 
 ## Troubleshooting
 
-| Symptom | Cause / fix |
+| Symptom | Fix |
 |---|---|
-| No audio, `connection refused` | Voicebox app isn't running. Start it. |
-| No audio, plugin not used | A `tts.providers.voicebox` command entry is shadowing the plugin — remove it. |
-| Plugin missing from log | Not in `plugins.enabled`. Set `HERMES_PLUGINS_DEBUG=1` and check `agent.log`. |
-| First reply very slow | Cold model load — pre-warm (see above). |
-| Says "monk" not "monkey" | Extend `_LEXICON` in the plugin. |
+| Pi can't reach Voicebox | Confirm Tailscale is up on both machines, and Voicebox's Server Connection is set to **Remote**, not local |
+| `command failed` in Hermes logs | Run `hermes-config/voicebox-speak.sh` / `-transcribe.sh` by hand with a test file to see the raw curl/jq error |
+| Wrong/no voice | Check `VOICEBOX_PROFILE_ID` matches the imported "monke" profile's actual id (`GET /profiles`) |
+| Discord bot doesn't join voice | Check bot permissions (Connect, Speak, Use Voice Activity) and that Message Content + Server Members intents are enabled |
+| No conversation, just canned replies | Make sure you're using `hermes gateway`, not a third-party bot — the native gateway is what wires STT → agent → TTS together |
 
 ---
 
@@ -159,30 +191,32 @@ Then add it as a cloned profile in the Voicebox app and point
 
 ```
 monkevox/
-├── hermes-plugin/voicebox/         # the native Hermes TTS plugin (source of truth)
-│   ├── plugin.yaml
-│   └── __init__.py
-├── profiles/monke/                 # the Monke voice
-│   ├── reference.wav / .txt        #   trimmed clone reference (3–15 s)
-│   ├── full.wav / .txt             #   full untrimmed source clip
-│   └── profile-monke.voicebox.zip  #   Voicebox app profile export (re-importable)
-├── samples/monke_sample.wav        # demo of the output voice
+├── hermes-config/                  # the entire "custom" footprint
+│   ├── config.yaml.example         #   command-provider + gateway config to merge in
+│   ├── .env.example                #   VOICEBOX_URL / PROFILE_ID / Discord token
+│   ├── voicebox-speak.sh           #   TTS command provider (curl → /generate/stream)
+│   └── voicebox-transcribe.sh      #   STT command provider (curl → /transcribe)
+├── profiles/monke/                 # the cloned voice (source of truth)
+│   ├── reference.wav / .txt
+│   ├── full.wav / .txt
+│   └── profile-monke.voicebox.zip  # import this into the Voicebox app
 ├── scripts/
-│   ├── install_hermes_plugin.ps1   # deploy the plugin into Hermes
-│   └── make_sample_from_youtube.py # build a profile from a YouTube clip
-├── requirements-youtube.txt        # yt-dlp (for the sample script only)
+│   └── make_sample_from_youtube.py # build a new voice profile from YouTube
+├── archive/                        # earlier custom-code approach (Python Hermes
+│   │                                # plugin, standalone Discord bot, GPU HTTP
+│   │                                # server) — superseded by hermes-config/ and
+│   │                                # Hermes' native command providers + gateway.
+│   │                                # Kept for reference / Pi-CPU fallback ideas.
+│   ├── hermes-plugin/
+│   ├── discord_bot/
+│   ├── scripts/
+│   └── requirements-*.txt
+├── requirements-youtube.txt
 ├── README.md · LICENSE · .gitignore
 ```
 
-## House rules
-
-- **One path, one source of truth** — the Voicebox native plugin lives here and is
-  *copied* into Hermes; edit it here.
-- **No absolute paths** — everything relative or config/env-driven.
-- **No committed venv / build artifacts.**
-- **Docs match reality** — this README describes the path that's actually wired and tested.
-
 ## License
 
-MIT — see [LICENSE](LICENSE). Voicebox and Hermes Agent are separate open-source
-projects with their own licenses; this repo is integration glue.
+MIT — see [LICENSE](LICENSE). Voicebox and Hermes Agent are separate projects
+with their own licenses; this repo is just the cloned voice profile and the
+handful of config/scripts that wire them together.

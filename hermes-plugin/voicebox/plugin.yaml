@@ -1,5 +1,0 @@
-name: voicebox
-version: 0.1.0
-description: "Voicebox desktop-app TTS backend. Routes Hermes text_to_speech to the local Voicebox REST API (127.0.0.1:17493), cloning the 'Monke' luxtts voice. Runs in-process — no GPU/model on Hermes' side. Requires the Voicebox app running."
-author: Naivedya Sahu
-kind: backend

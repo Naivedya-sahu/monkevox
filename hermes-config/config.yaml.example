@@ -1,0 +1,57 @@
+# Merge these blocks into your Hermes config.yaml (~/.config/hermes/config.yaml
+# on Linux, or wherever `hermes` prints its config path). No plugin, no custom
+# HTTP server — just two `command`-type providers pointed at Voicebox's own
+# REST API, and the built-in messaging gateway for Discord.
+#
+# Prereqs:
+#   - Voicebox desktop app running on your laptop/desktop, "monke" profile
+#     imported, Settings → Server Connection → Remote mode ON (binds 0.0.0.0).
+#   - Tailscale (or another VPN) connecting the Pi 5 to that machine —
+#     Voicebox's API has no auth, so only expose it over a trusted network.
+#   - `curl` and `jq` installed on the Pi (`sudo apt install curl jq`).
+#   - VOICEBOX_URL and VOICEBOX_PROFILE_ID set in Hermes' .env (see
+#     hermes-config/.env.example).
+
+tts:
+  provider: voicebox
+  providers:
+    voicebox:
+      type: command
+      command: "/home/pi/monkevox/hermes-config/voicebox-speak.sh {input_path} {output_path}"
+      output_format: wav
+      timeout: 60
+
+stt:
+  enabled: true
+  provider: voicebox
+  providers:
+    voicebox:
+      type: command
+      command: "/home/pi/monkevox/hermes-config/voicebox-transcribe.sh {input_path} {output_path}"
+      timeout: 60
+
+# Discord voice-channel conversation — no custom bot code. `hermes gateway`
+# joins the channel, VADs each speaker, calls the STT provider above,
+# reasons with the agent, and speaks the reply with the TTS provider above.
+# Run `hermes gateway setup` for the interactive wizard (bot token, allowed
+# users) instead of hand-editing this block.
+gateway:
+  platforms:
+    discord: {}
+
+# ── Fallback (no cloned voice, but zero setup / free) ───────────────────────
+# If the Voicebox machine is offline, swap the two blocks above for Hermes'
+# built-in free providers — no code, just a config change:
+#
+# tts:
+#   provider: edge          # free, no API key, no voice cloning
+# stt:
+#   enabled: true
+#   provider: local          # faster-whisper, runs on the Pi's CPU
+#
+# Or, for a free cloud option (needs an API key, but no cost at light usage):
+# tts:
+#   provider: gemini          # Google, generous free tier
+# stt:
+#   enabled: true
+#   provider: groq             # Groq Whisper, generous free tier
