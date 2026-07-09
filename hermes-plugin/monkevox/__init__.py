@@ -4,8 +4,10 @@ Multi-backend TTS with the cloned Monke voice. Supports four local backends:
 
   1. **pocket** (default) — Pocket TTS by Kyutai. Zero-shot voice cloning,
      100M params, runs real-time on Pi 5 CPU. No GPU, no Docker.
-  2. **voicebox** — Voicebox desktop app REST API. Zero deps on the Hermes
-     side. Requires the app running on 127.0.0.1:17493.
+  2. **voicebox** — [Voicebox](https://github.com/jamiepine/voicebox) desktop
+     app's native REST API (POST /generate/stream). Zero deps on the Hermes
+     side. Auto-imports the bundled "monke" profile on first use if it isn't
+     already loaded. Requires the app running on 127.0.0.1:17493.
   3. **lmstudio** — LM Studio's local TTS API. Point it at any TTS model
      loaded in LM Studio (e.g. Qwen3-TTS via LM Studio's model loader).
      Also used for remote TTS over Tailscale via serve_tts.py.
@@ -24,7 +26,8 @@ config.yaml::
         # (no extra config needed, clones from profiles/<profile>/reference.wav)
         # voicebox settings
         # voicebox_url: http://127.0.0.1:17493
-        # engine: luxtts
+        # engine: luxtts             # luxtts | qwen | qwen_custom_voice | chatterbox | chatterbox_turbo | tada | kokoro
+        # language: en
         # lmstudio settings (local or remote over Tailscale)
         # lmstudio_url: http://127.0.0.1:1234
         # lmstudio_model: qwen3-tts
@@ -45,7 +48,6 @@ import os
 import re
 import shutil
 import subprocess
-import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -103,6 +105,30 @@ def _post_json(url: str, path: str, payload: dict, timeout: float = 60.0):
     req = urllib.request.Request(
         url + path, data=data,
         headers={"Content-Type": "application/json"}, method="POST")
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.loads(r.read().decode("utf-8"))
+
+
+def _post_bytes(url: str, path: str, payload: dict, timeout: float = 120.0) -> bytes:
+    data = json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(
+        url + path, data=data,
+        headers={"Content-Type": "application/json"}, method="POST")
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return r.read()
+
+
+def _post_multipart_file(url: str, path: str, file_path: Path, timeout: float = 30.0) -> dict:
+    boundary = "----monkevoxBoundary7c3b1a"
+    body = (
+        f"--{boundary}\r\n"
+        f'Content-Disposition: form-data; name="file"; filename="{file_path.name}"\r\n'
+        f"Content-Type: application/zip\r\n\r\n"
+    ).encode("utf-8") + file_path.read_bytes() + f"\r\n--{boundary}--\r\n".encode("utf-8")
+    req = urllib.request.Request(
+        url + path, data=body,
+        headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
+        method="POST")
     with urllib.request.urlopen(req, timeout=timeout) as r:
         return json.loads(r.read().decode("utf-8"))
 
@@ -177,46 +203,57 @@ def _synth_pocket(text: str, cfg: Dict[str, Any]) -> bytes:
 
 
 # ── Backend: Voicebox ────────────────────────────────────────────────────────
+#
+# Uses Voicebox's real REST API (github.com/jamiepine/voicebox):
+#   GET  /profiles                -> [{id, name, ...}]
+#   POST /profiles/import         <- multipart "file" (profile .zip)
+#   POST /generate/stream         {profile_id, text, engine, language,
+#                                   personality} -> raw WAV bytes, one call
+#
+# No polling: /generate/stream synthesizes in-request and streams the WAV
+# straight back (unlike the async /generate + /generate/{id}/status flow,
+# which is for the app's own history/versioning UI).
+
+def _resolve_voicebox_profile(url: str, cfg: Dict[str, Any]) -> str:
+    pid = _setting(cfg, "profile_id", "VOICEBOX_PROFILE_ID", "")
+    if pid:
+        return pid
+
+    name = _setting(cfg, "profile", "VOICEBOX_PROFILE", "Monke")
+    for pf in _get_json(url, "/profiles"):
+        if str(pf.get("name", "")).lower() == name.lower():
+            return pf["id"]
+
+    # Profile not loaded yet — auto-import the bundled monke export so
+    # the plugin works with a stock Voicebox install, zero manual setup.
+    zip_path = _PROFILES_DIR / "monke" / "profile-monke.voicebox.zip"
+    if name.lower() == "monke" and zip_path.exists():
+        logger.info("monkevox: Voicebox profile '%s' not found — importing %s …",
+                    name, zip_path)
+        profile = _post_multipart_file(url, "/profiles/import", zip_path)
+        logger.info("monkevox: imported Voicebox profile '%s' (id=%s)",
+                    profile.get("name"), profile.get("id"))
+        return profile["id"]
+
+    raise RuntimeError(
+        f"Voicebox profile '{name}' not found — is the app running, and is "
+        f"the profile imported (profiles/monke/profile-monke.voicebox.zip)?")
+
 
 def _synth_voicebox(text: str, cfg: Dict[str, Any]) -> bytes:
     url = _setting(cfg, "voicebox_url", "VOICEBOX_URL",
                    "http://127.0.0.1:17493").rstrip("/")
     engine = _setting(cfg, "engine", "VOICEBOX_ENGINE", "luxtts")
+    language = _setting(cfg, "language", "VOICEBOX_LANGUAGE", "en")
+    profile_id = _resolve_voicebox_profile(url, cfg)
 
-    pid = _setting(cfg, "profile_id", "VOICEBOX_PROFILE_ID", "")
-    if not pid:
-        name = _setting(cfg, "profile", "VOICEBOX_PROFILE", "Monke")
-        for pf in _get_json(url, "/profiles"):
-            if str(pf.get("name", "")).lower() == name.lower():
-                pid = pf["id"]
-                break
-        else:
-            raise RuntimeError(
-                f"Voicebox profile '{name}' not found — is the app running?")
-
-    gen = _post_json(url, "/generate", {
-        "profile_id": pid, "text": text, "engine": engine,
-        "personality": False,
+    return _post_bytes(url, "/generate/stream", {
+        "profile_id": profile_id,
+        "text": text,
+        "engine": engine,
+        "language": language,
+        "personality": False,   # speak the reply verbatim, no LLM rewrite
     })
-    gid = gen.get("id") or gen.get("generation_id")
-    if not gid:
-        raise RuntimeError(f"Voicebox: no generation id: {gen}")
-
-    deadline = time.time() + 110.0
-    status = gen.get("status", "")
-    while time.time() < deadline:
-        rec = _get_json(url, f"/history/{gid}")
-        status = rec.get("status", "")
-        if status == "completed":
-            break
-        if status in ("failed", "error", "cancelled"):
-            raise RuntimeError(f"Voicebox generation {status}: {rec.get('error')}")
-        time.sleep(0.4)
-    else:
-        raise RuntimeError(f"Voicebox: timed out (last status={status})")
-
-    with urllib.request.urlopen(url + f"/audio/{gid}", timeout=60) as r:
-        return r.read()
 
 
 # ── Backend: LM Studio ──────────────────────────────────────────────────────

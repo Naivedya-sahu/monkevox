@@ -1,5 +1,5 @@
 name: monkevox
-version: 0.3.0
+version: 0.4.0
 description: >
   monkey101 TTS plugin for Hermes Agent. Cloned Monke voice with custom
   personality. Backends: Pocket TTS (Pi 5 CPU, default), Voicebox,

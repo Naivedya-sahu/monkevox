@@ -9,7 +9,7 @@ Four TTS backends, one cloned voice:
 | Backend | What runs | Best for |
 |---|---|---|
 | **Pocket TTS** (default) | Kyutai Pocket TTS, CPU voice cloning | **Pi 5 — no GPU, no Docker, no network** |
-| **Voicebox** | Voicebox desktop app REST API | Desktop / low-VRAM setups |
+| **Voicebox** | [jamiepine/voicebox](https://github.com/jamiepine/voicebox) desktop app, native REST API | Desktop — 7 built-in engines (Qwen3-TTS, Chatterbox, TADA, Kokoro, LuxTTS) |
 | **LM Studio** | LM Studio's OpenAI-compatible TTS | Load any TTS model in LM Studio |
 | **Qwen3-TTS** | Direct GPU inference via `qwen-tts` | RTX 3050 (0.6B) / RTX 5060 (1.7B) |
 
@@ -85,7 +85,9 @@ Both paths voice-clone from the same `profiles/monke/reference.wav`.
 ### Hermes plugin (Pi 5 / any machine)
 - **[Hermes Agent Desktop](https://github.com/NousResearch/hermes-agent)**
 - At least one backend running:
-  - **Voicebox** — [Voicebox app](https://voicebox.sh) with a "Monke" profile
+  - **Pocket TTS** — `pip install pocket-tts soundfile numpy` (no GPU needed)
+  - **[Voicebox](https://github.com/jamiepine/voicebox)** app running — the
+    plugin auto-imports the "monke" profile on first use
   - **LM Studio** — [LM Studio](https://lmstudio.ai) with a TTS model loaded
   - **Qwen3-TTS** — NVIDIA GPU + `pip install qwen-tts torch soundfile`
 
@@ -145,9 +147,6 @@ Restart Hermes and confirm in the log:
 ```
 Plugin 'monkevox' registered TTS provider: monkevox
 ```
-
-> The legacy `voicebox` plugin is still shipped for backward compatibility.
-> New installs should use `monkevox`.
 
 ### TTS server (Pi 5 → GPU over Tailscale)
 
@@ -216,8 +215,25 @@ monkevox:
 
 ### Voicebox
 
-Needs the [Voicebox app](https://voicebox.sh) running with a "Monke"
-profile. Desktop / low-VRAM setups.
+Talks to [Voicebox](https://github.com/jamiepine/voicebox)'s native REST API
+(`POST /generate/stream`, one call, no polling) on `127.0.0.1:17493`. If the
+"monke" profile isn't loaded yet, the plugin auto-imports
+`profiles/monke/profile-monke.voicebox.zip` via `POST /profiles/import` —
+just have the app running, no manual profile setup needed.
+
+Voicebox bundles seven TTS engines behind one API — pick any of them:
+
+```yaml
+monkevox:
+  backend: voicebox
+  voicebox_url: http://127.0.0.1:17493
+  profile: monke
+  engine: luxtts     # luxtts | qwen | qwen_custom_voice | chatterbox | chatterbox_turbo | tada | kokoro
+  # language: en
+```
+
+Or via env: `VOICEBOX_URL`, `VOICEBOX_PROFILE`, `VOICEBOX_PROFILE_ID`,
+`VOICEBOX_ENGINE`, `VOICEBOX_LANGUAGE`.
 
 ### LM Studio
 
@@ -266,10 +282,14 @@ in the monkey101 voice — no commands. Demo:
 
 ## Tuning the voice
 
-**Voice character is tuned in the Voicebox app, not in this repo.** The plugin
-calls the app's `/generate` with the **"Monke" profile**, so whatever the profile
-produces is what Hermes speaks. Adjust pitch, reverb, delay, or swap the
-reference sample in the Voicebox app — Hermes picks it up on the next reply.
+**On the `voicebox` backend, voice character is tuned in the Voicebox app,
+not in this repo.** The plugin streams from whatever profile is configured
+(`monke` by default), so adjusting pitch, reverb, delay, the effects chain,
+or the reference sample in the Voicebox app changes what Hermes speaks on
+the next reply — no restart needed.
+
+On `pocket` and `qwen3`, the voice is fixed by
+`profiles/<profile>/reference.wav` — replace that file to change the clone.
 
 **Pronunciation** of stylised words (e.g. `monke` → `monkey`) is fixed via a
 lexicon in the plugin (`_LEXICON`). Extend it for any word the model
@@ -291,7 +311,8 @@ A profile is `profiles/<name>/reference.wav` (3–15 s, clean, mono) + a matchin
 
 ## Performance
 
-- **Voicebox cold start ~15–20 s** (first generate loads the model). Warm: ~1.5–4 s.
+- **Pocket TTS cold start ~2–5 s** on Pi 5 CPU (model load + voice clone). Warm: near real-time.
+- **Voicebox cold start ~15–20 s** (first `/generate/stream` loads the engine). Warm: ~1.5–4 s.
 - **Qwen3-TTS cold start ~10–15 s** (model download + load). Warm: ~1–3 s.
 - **LM Studio** — depends on the model loaded; typically warm after first call.
 
@@ -303,6 +324,7 @@ A profile is `profiles/<name>/reference.wav` (3–15 s, clean, mono) + a matchin
 | Plugin not used | Check `plugins.enabled` includes `monkevox` |
 | First reply very slow | Cold model load — generate one line to pre-warm |
 | Says "monk" not "monkey" | Extend `_LEXICON` in the plugin |
+| Voicebox: `profile not found` | App isn't running, or the zip auto-import failed — check the app is reachable at `voicebox_url` |
 | Discord bot: no voice | Missing ffmpeg or PyNaCl (`pip install PyNaCl`) |
 
 ---
@@ -312,10 +334,7 @@ A profile is `profiles/<name>/reference.wav` (3–15 s, clean, mono) + a matchin
 ```
 monkevox/
 ├── hermes-plugin/
-│   ├── monkevox/                   # multi-backend Hermes TTS plugin (v0.2)
-│   │   ├── plugin.yaml
-│   │   └── __init__.py
-│   └── voicebox/                   # legacy single-backend plugin (v0.1)
+│   └── monkevox/                   # multi-backend Hermes TTS plugin (v0.3)
 │       ├── plugin.yaml
 │       └── __init__.py
 ├── discord_bot/                    # Discord TTS bot (monkey101 personality)
@@ -334,7 +353,9 @@ monkevox/
 │   ├── serve_tts.py                # Qwen3-TTS HTTP server (Pi→GPU over Tailscale)
 │   └── make_sample_from_youtube.py # build a profile from YouTube
 ├── run_discord_bot.py
-├── requirements-discord.txt
+├── requirements-pi.txt             # Pocket TTS deps (Pi 5)
+├── requirements-discord.txt        # Discord bot deps
+├── requirements-server.txt         # serve_tts.py / GPU machine deps
 ├── requirements-youtube.txt
 ├── README.md · LICENSE · .gitignore
 ```

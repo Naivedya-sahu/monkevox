@@ -30,16 +30,6 @@ cp "$SRC/plugin.yaml" "$DEST/"
 cp "$SRC/__init__.py" "$DEST/"
 echo "Installed monkevox plugin -> $DEST"
 
-# Legacy voicebox plugin
-LEGACY_SRC="$REPO/hermes-plugin/voicebox"
-if [[ -d "$LEGACY_SRC" ]]; then
-    LEGACY_DEST="$HERMES_DIR/plugins/voicebox"
-    mkdir -p "$LEGACY_DEST"
-    cp "$LEGACY_SRC/plugin.yaml" "$LEGACY_DEST/"
-    cp "$LEGACY_SRC/__init__.py" "$LEGACY_DEST/"
-    echo "Installed legacy voicebox plugin -> $LEGACY_DEST"
-fi
-
 cat <<'CONFIG'
 
 Add this to your Hermes config.yaml:
@@ -47,11 +37,11 @@ Add this to your Hermes config.yaml:
 tts:
   provider: monkevox
   monkevox:
-    backend: voicebox          # voicebox | lmstudio | qwen3
+    backend: pocket             # pocket | voicebox | lmstudio | qwen3
     output_format: wav
-    voicebox_url: http://127.0.0.1:17493
-    profile: Monke
-    engine: luxtts
+    profile: monke
+    # voicebox_url: http://127.0.0.1:17493
+    # engine: luxtts
 plugins:
   enabled:
     - monkevox
